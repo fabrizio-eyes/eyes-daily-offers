@@ -22,14 +22,14 @@ BRAND_ALIASES = {
     "nike": "Nike", "new balance": "New Balance", "asics": "ASICS",
     "salomon": "Salomon", "on": "On", "on running": "On",
     "hoka": "HOKA", "hoka one one": "HOKA", "puma": "Puma",
-    "reebok": "Reebok", "converse": "Converse", "vans": "Vans",
-    "timberland": "Timberland", "crocs": "Crocs", "birkenstock": "Birkenstock",
+    "converse": "Converse", "vans": "Vans",
+    "timberland": "Timberland", "birkenstock": "Birkenstock",
     "dr. martens": "Dr. Martens", "dr martens": "Dr. Martens",
     "the north face": "The North Face", "tnf": "The North Face",
     "patagonia": "Patagonia", "arc'teryx": "Arc'teryx", "arcteryx": "Arc'teryx",
     "carhartt wip": "Carhartt WIP", "stone island": "Stone Island",
     "lacoste": "Lacoste", "polo ralph lauren": "Polo Ralph Lauren",
-    "ralph lauren": "Polo Ralph Lauren", "champion": "Champion", "fila": "Fila",
+    "ralph lauren": "Polo Ralph Lauren",
     "autry": "Autry", "autry action shoes": "Autry", "saucony": "Saucony",
     "ugg": "UGG", "new era": "New Era", "mitchell & ness": "Mitchell & Ness",
     "a bathing ape": "BAPE", "bape": "BAPE", "stüssy": "Stüssy", "stussy": "Stüssy",
@@ -85,7 +85,7 @@ def clean_title(value: str, merchant: str) -> str:
     if merchant:
         title = re.sub(rf"\s*[|·]\s*{re.escape(merchant)}\s*$", "", title, flags=re.I)
     title = re.sub(r"\s*[|·]\s*(?:colou?r|farbe|taglia|size|größe|taille)\s*[:=].*$", "", title, flags=re.I)
-    title = re.sub(r"\b(uomo|donna|men|women|woman|men's|women's|herren|damen)\b", "", title, flags=re.I)
+    title = re.sub(r"\b(uomo|uomini|donna|donne|men|mens|women|womens|woman|men's|women's|herren|damen)\b", "", title, flags=re.I)
     colors = (
         "black", "white", "grey", "gray", "beige", "brown", "blue", "navy", "green", "red", "pink", "purple", "yellow", "orange", "cream", "cram", "ivory", "ecru", "tan", "khaki", "olive", "silver", "gold", "multicolor", "multi-colour", "color", "colour",
         "nero", "bianco", "bianca", "grigio", "grigia", "marrone", "blu", "verde", "rossa", "rosso", "rosa", "viola", "giallo", "gialla", "arancione", "crema", "avorio", "argento", "oro", "multicolore",
@@ -167,7 +167,12 @@ def main() -> None:
         brand = curated_brand(row.get("brand_name"))
         if not brand:
             continue
+        audience_text = " ".join((row.get(field) or "") for field in ("product_name", "merchant_category", "category_name", "product_type"))
+        if re.search(r"\b(women'?s?|womens|woman|ladies|girls?|female|donna|donne|damen|dames|femme)\b", audience_text, flags=re.I):
+            continue
         name = clean_title(row.get("product_name") or "", merchant)
+        if re.search(r"\b(juniors?|kids?|youth|children|child|bambin[oaie]|ragazz[oaie])\b", name, flags=re.I):
+            continue
         opening = " ".join(name.split()[:4])
         if name and not re.search(rf"\b{re.escape(brand)}\b", opening, flags=re.I):
             name = f"{brand} {name}"
