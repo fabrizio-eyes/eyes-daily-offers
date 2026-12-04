@@ -171,7 +171,7 @@ def main() -> None:
         if re.search(r"\b(women'?s?|womens|woman|ladies|girls?|female|donna|donne|damen|dames|femme)\b", audience_text, flags=re.I):
             continue
         name = clean_title(row.get("product_name") or "", merchant)
-        if re.search(r"\b(juniors?|kids?|youth|children|child|bambin[oaie]|ragazz[oaie])\b", name, flags=re.I):
+        if re.search(r"\b(juniors?|kids?|youth|children|child|baby|babies|infant|toddler|newborn|neonat[oaie]|bambin[oaie]|ragazz[oaie])\b", name, flags=re.I):
             continue
         opening = " ".join(name.split()[:4])
         if name and not re.search(rf"\b{re.escape(brand)}\b", opening, flags=re.I):
