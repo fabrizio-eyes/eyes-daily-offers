@@ -2,7 +2,8 @@ name: Aggiorna offerte Awin
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 7 * * *"
+    - cron: "17 5 * * *"
+      timezone: "Europe/Rome"
 permissions:
   contents: read
   pages: write
