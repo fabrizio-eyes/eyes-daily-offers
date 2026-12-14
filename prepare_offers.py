@@ -83,6 +83,9 @@ def stock_quantity(value: str | None) -> float | None:
 
 def clean_title(value: str, merchant: str) -> str:
     title = " ".join(value.split())
+    title = re.sub(r"\s+(?:größe|grösse|size|taglia|taille)\s*[:=]?\s*(?:EU\s*)?[\w./½⅓⅔-]+(?:\s+[\d½⅓⅔/]+)?\s*$", "", title, flags=re.I)
+    title = re.sub(r"\s+(?:bekleidung|schuhe|sneaker|accessoires)\s*$", "", title, flags=re.I)
+    title = re.sub(r"\s*\((?=[A-Z0-9._-]*\d)[A-Z0-9._-]{5,}\)\s*$", "", title)
     if merchant:
         title = re.sub(rf"\s*[|·]\s*{re.escape(merchant)}\s*$", "", title, flags=re.I)
     title = re.sub(r"\s*[|·]\s*(?:colou?r|farbe|taglia|size|größe|taille)\s*[:=].*$", "", title, flags=re.I)
@@ -308,7 +311,7 @@ def main() -> None:
         })
 
     candidates.sort(key=lambda item: item["_rank"], reverse=True)
-    pool = []
+    unique = []
     seen_titles = set()
     for candidate in candidates:
         key = re.sub(r"\W+", " ", candidate["title"].casefold()).strip()
@@ -316,9 +319,15 @@ def main() -> None:
             continue
         seen_titles.add(key)
         candidate.pop("_rank")
-        pool.append(candidate)
-        if len(pool) == 40:
-            break
+        unique.append(candidate)
+
+    pool, overflow = [], []
+    by_shop = {}
+    for candidate in unique:
+        shop = candidate["merchant"].casefold()
+        by_shop[shop] = by_shop.get(shop, 0) + 1
+        (pool if by_shop[shop] <= 10 else overflow).append(candidate)
+    pool = (pool + overflow)[:40]
 
     offers, remaining = [], []
     seen_brands = set()
