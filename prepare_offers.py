@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select real, in-stock discounted products from an Awin product feed."""
+"""Select streetwear products from available Awin product feeds."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import json
 import os
 import re
 import urllib.request
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -119,6 +120,117 @@ def load_feed(url: str) -> io.TextIOBase:
     return io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", errors="replace", newline="")
 
 
+PREFERRED_SHOPS = (
+    (r"^nike\b", "Nike"),
+    (r"\bbstn\b", "BSTN"),
+    (r"\bfoot\s*locker\b", "Foot Locker"),
+    (r"\bsolebox\b", "Solebox"),
+)
+OTHER_SHOPS = (
+    (r"\bjd\s*sports\b", "JD Sports"),
+    (r"\bsnipes\b", "Snipes"),
+    (r"\bfootpatrol\b", "Footpatrol"),
+    (r"^size\?", "size?"),
+)
+EDITORIAL_MODEL = re.compile(
+    r"\b(?:air max|air jordan|shox|p-6000|killshot|vomero|air force 1|dunk|"
+    r"spezial|spzl|samba|gazelle|gel[- ]nyc|gel[- ]kayano|gel[- ]1130|"
+    r"990|991|992|993|1906[rd]?|2002r|2010|9060|abzorb|"
+    r"xt[- ]6|speedcross|chuck 70|palace|stüssy|patta|clot|"
+    r"detroit jacket|active jacket|double knee|gore[- ]tex)\b|\s[x×]\s", re.I
+)
+
+
+def csv_rows(stream):
+    sample = stream.read(8192)
+    stream.seek(0)
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    return csv.DictReader(stream, dialect=dialect)
+
+
+def shop_rank(name):
+    for index, (pattern, _) in enumerate(PREFERRED_SHOPS):
+        if re.search(pattern, name, re.I):
+            return index
+    return len(PREFERRED_SHOPS)
+
+
+def catalog_sources(stream):
+    by_shop = {}
+    for raw in csv_rows(stream):
+        row = {key.strip().casefold(): (value or "").strip() for key, value in raw.items() if key}
+        if row.get("membership status", "").casefold() not in {"active", "joined"}:
+            continue
+        if row.get("datafeed format", "").casefold() != "awin":
+            continue
+        url = row.get("url", "")
+        try:
+            target = urlsplit(url)
+        except ValueError:
+            continue
+        if (target.scheme != "https" or target.netloc.lower() != "productdata.awin.com"
+                or not target.path.startswith("/datafeed/download/")):
+            continue
+        name = row.get("advertiser name", "")
+        language = row.get("language", "").casefold()
+        region = row.get("primary region", "").casefold()
+        if language not in {"italian", "italiano", "it", "english", "en", "german", "de", "deutsch"}:
+            continue
+        score = (region in {"it", "italy", "italia"}, language in {"italian", "italiano", "it"},
+                 region in {"eu", "europe", "de", "germany"}, row.get("last imported", ""))
+        for pattern, shop in PREFERRED_SHOPS + OTHER_SHOPS:
+            if re.search(pattern, name, re.I):
+                if shop not in by_shop or score > by_shop[shop][0]:
+                    by_shop[shop] = (score, url)
+                break
+    return {shop: url for shop, (_, url) in by_shop.items()}
+
+
+def available_feeds():
+    list_url = os.environ.get("AWIN_FEED_LIST_URL", "").strip()
+    if list_url:
+        try:
+            parsed = urlsplit(list_url)
+            if (parsed.scheme != "https" or parsed.netloc.lower() != "ui.awin.com"
+                    or not parsed.path.startswith("/productdata-darwin-download/publisher/")
+                    or not parsed.path.endswith("/feedList")):
+                raise ValueError
+        except ValueError:
+            raise SystemExit("AWIN_FEED_LIST_URL deve essere il link Awin Scarica lista Feed.") from None
+        try:
+            with load_feed(list_url) as catalog:
+                sources = catalog_sources(catalog)
+        except SystemExit:
+            sources = {}
+            print("Elenco Awin non scaricabile. Controlla il segreto AWIN_FEED_LIST_URL.")
+        for _, name in PREFERRED_SHOPS:
+            print(f"{name}: {'feed disponibile nell’elenco' if name in sources else 'nessun feed idoneo trovato'}")
+        for name, url in sources.items():
+            try:
+                stream = load_feed(url)
+            except SystemExit:
+                print(f"{name}: download feed non riuscito.")
+                continue
+            with stream:
+                yield from csv_rows(stream)
+    url = os.environ.get("AWIN_FEED_URL", "").strip()
+    if url:
+        try:
+            stream = load_feed(url)
+        except SystemExit:
+            if not list_url:
+                raise
+            print("Feed prodotti diretto non scaricabile.")
+        else:
+            with stream:
+                yield from csv_rows(stream)
+    elif not list_url:
+        raise SystemExit("Configura AWIN_FEED_LIST_URL o AWIN_FEED_URL.")
+
+
 def first_price(row: dict[str, str], *fields: str) -> float | None:
     for field in fields:
         price = money(row.get(field))
@@ -128,20 +240,8 @@ def first_price(row: dict[str, str], *fields: str) -> float | None:
 
 
 def main() -> None:
-    url = os.environ.get("AWIN_FEED_URL", "").strip()
-    if not url:
-        raise SystemExit("Manca il segreto AWIN_FEED_URL.")
-
-    stream = load_feed(url)
-    sample = stream.read(8192)
-    stream.seek(0)
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-    except csv.Error:
-        dialect = csv.excel
-
     candidates: list[dict] = []
-    for row in csv.DictReader(stream, dialect=dialect):
+    for row in available_feeds():
         if not row:
             continue
         if "in_stock" in row and not truthy(row.get("in_stock")):
@@ -154,7 +254,7 @@ def main() -> None:
 
         sale = first_price(row, "search_price", "display_price", "store_price")
         retail = first_price(row, "rrp_price", "base_price_amount", "product_price_old")
-        if sale is None or retail is None or retail <= sale:
+        if sale is None:
             continue
         if (row.get("currency") or "EUR").strip().upper() != "EUR":
             continue
@@ -179,15 +279,24 @@ def main() -> None:
         if not name or not merchant:
             continue
 
-        percent = round((retail - sale) / retail * 100)
+        model_interest = bool(EDITORIAL_MODEL.search(name))
+        saving = retail - sale if retail and retail > sale else 0
+        percent = round(saving / retail * 100) if saving else 0
+        priority = shop_rank(merchant)
+        if not saving and not model_interest:
+            continue
+        verified_stock = truthy(row.get("in_stock")) or (quantity is not None and quantity > 0)
         candidates.append({
             "title": name,
             "brand": brand,
             "merchant": merchant,
-            "retail_price": round(retail, 2),
+            "retail_price": round(retail, 2) if retail and retail >= sale else None,
             "sale_price": round(sale, 2),
-            "discount_percent": percent,
-            "discount_amount": round(retail - sale, 2),
+            "discount_percent": percent if saving else None,
+            "discount_amount": round(saving, 2) if saving else None,
+            "stock_verified": verified_stock,
+            "_rank": (priority < len(PREFERRED_SHOPS) or brand == "Nike",
+                      verified_stock, model_interest, min(percent, 35), min(saving, 100)),
             "image": image_url,
             "affiliate_url": affiliate_url,
             "product_url": row.get("merchant_deep_link") or "",
@@ -195,30 +304,33 @@ def main() -> None:
             "coupon_code": extract_coupon_code(row.get("promotional_text") or ""),
         })
 
-    candidates.sort(key=lambda item: (item["discount_percent"], item["discount_amount"]), reverse=True)
-    offers = []
-    seen_titles: set[str] = set()
-    seen_brands: set[str] = set()
-    remaining: list[dict] = []
+    candidates.sort(key=lambda item: item["_rank"], reverse=True)
+    pool = []
+    seen_titles = set()
     for candidate in candidates:
-        key = re.sub(r"\W+", " ", f'{candidate["merchant"]} {candidate["title"]}'.casefold()).strip()
+        key = re.sub(r"\W+", " ", candidate["title"].casefold()).strip()
         if key in seen_titles:
             continue
         seen_titles.add(key)
-        if candidate["brand"].casefold() not in seen_brands:
-            offers.append(candidate)
-            seen_brands.add(candidate["brand"].casefold())
-        else:
+        candidate.pop("_rank")
+        pool.append(candidate)
+        if len(pool) == 40:
+            break
+
+    offers, remaining = [], []
+    seen_brands = set()
+    for candidate in pool:
+        brand = candidate["brand"].casefold()
+        if brand in seen_brands:
             remaining.append(candidate)
+        else:
+            offers.append(candidate)
+            seen_brands.add(brand)
         if len(offers) == 5:
             break
-    if len(offers) < 5:
-        for candidate in remaining:
-            offers.append(candidate)
-            if len(offers) == 5:
-                break
+    offers = (offers + remaining)[:5]
     if not offers:
-        raise SystemExit("Il feed non contiene offerte con stock e sconto verificabili.")
+        raise SystemExit("Nessun prodotto streetwear idoneo nei feed Awin scaricati.")
 
     out = Path("site")
     out.mkdir(exist_ok=True)
@@ -226,16 +338,20 @@ def main() -> None:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "count": len(offers),
         "offers": offers,
+        "candidates": pool,
     }
     (out / "offers.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     lines = [f'{len(offers)} offerte streetwear Awin verificate', ""]
     for offer in offers:
-        retail_text = f'{offer["retail_price"]:,.2f}'.replace(",", "X").replace(".", ",").replace("X", ".")
+        retail = offer["retail_price"]
+        retail_text = (f"{retail:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                       if offer["discount_percent"] and retail else "")
+        discount = f' (-{offer["discount_percent"]}%)' if offer["discount_percent"] else ""
         sale_text = f'{offer["sale_price"]:,.2f}'.replace(",", "X").replace(".", ",").replace("X", ".")
         lines += [
             f'{offer["title"]} | {offer["merchant"]}',
-            f'Retail: {retail_text} €',
-            f'*Prezzo scontato: {sale_text} € (-{offer["discount_percent"]}%)*',
+            f'Retail: {retail_text} €' if retail_text else '',
+            f'*Prezzo attuale: {sale_text} €{discount}*',
             f'*Codice: {offer["coupon_code"]}*' if offer["coupon_code"] else "",
             f'[Apri offerta]({offer["affiliate_url"]})',
             f'![Foto prodotto]({offer["image"]})',
@@ -254,15 +370,19 @@ def main() -> None:
         link_attr = html.escape(offer["affiliate_url"], quote=True)
         code_attr = html.escape(offer["coupon_code"] or "", quote=True)
         coupon = f'<p><strong>Codice: {html.escape(offer["coupon_code"])}</strong></p>' if offer["coupon_code"] else ""
+        percent = offer["discount_percent"]
+        retail = f'{offer["retail_price"]:.2f}' if percent and offer["retail_price"] else ""
+        retail_line = f'<p>Retail: € {retail}</p>' if retail else ""
+        discount = f' (-{percent}%)' if percent else ""
         cards.append(
             f'<article><img src="{image}" alt="Foto {title}"><div class="details"><h2>{title}</h2>'
             f'<p class="brand">{html.escape(offer["brand"])} · {merchant}</p>'
-            f'<p>Retail: € {offer["retail_price"]:.2f}</p>'
-            f'<p><strong>Prezzo scontato: € {offer["sale_price"]:.2f} (-{offer["discount_percent"]}%)</strong></p>'
+            f'{retail_line}'
+            f'<p><strong>Prezzo attuale: € {offer["sale_price"]:.2f}{discount}</strong></p>'
             f'{coupon}<a class="offer-link" href="{link}" rel="nofollow sponsored">Apri offerta</a>'
             f'<div class="actions"><button class="copy-text" data-title="{title_attr}" '
-            f'data-brand="{merchant_attr}" data-retail="{offer["retail_price"]:.2f}" '
-            f'data-price="{offer["sale_price"]:.2f}" data-discount="{offer["discount_percent"]}" '
+            f'data-brand="{merchant_attr}" data-retail="{retail}" '
+            f'data-price="{offer["sale_price"]:.2f}" data-discount="{percent or ""}" '
             f'data-code="{code_attr}" data-link="{link_attr}">Copia testo + link</button>'
             f'<button class="copy-image" data-image="{image_attr}">Copia immagine</button></div>'
             f'<p class="status" aria-live="polite"></p></div></article>'
@@ -275,7 +395,7 @@ body{font:16px system-ui,sans-serif;background:#f4f6f3;color:#17221d;margin:0;pa
 const euro=n=>new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'}).format(Number(n));
 document.querySelectorAll('.copy-text').forEach(button=>button.addEventListener('click',async()=>{
  const d=button.dataset, card=button.closest('article');
- const lines=[`${d.title} | ${d.brand}`,`Prezzo retail: ${euro(d.retail)}`,`*Prezzo scontato: ${euro(d.price)} (-${d.discount}%)*`,d.code?`*Codice: ${d.code}*`:null,d.link].filter(Boolean);
+ const lines=[`${d.title} | ${d.brand}`,d.retail?`Prezzo retail: ${euro(d.retail)}`:null,`*Prezzo attuale: ${euro(d.price)}${d.discount?' (-'+d.discount+'%)':''}*`,d.code?`*Codice: ${d.code}*`:null,d.link].filter(Boolean);
  try{await navigator.clipboard.writeText(lines.join('\\n'));card.querySelector('.status').textContent='Testo e link copiati.'}
  catch{card.querySelector('.status').textContent='Copia non riuscita: consenti gli appunti nel browser.'}
 }));
