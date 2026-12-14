@@ -216,19 +216,22 @@ def available_feeds():
                 continue
             with stream:
                 yield from csv_rows(stream)
-    url = os.environ.get("AWIN_FEED_URL", "").strip()
-    if url:
+    direct_feeds = {name: os.environ.get(name, "").strip()
+                    for name in ("AWIN_FEED_URL", "AWIN_FEED_URL2")}
+    seen_urls = set()
+    for name, url in direct_feeds.items():
+        if not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
         try:
             stream = load_feed(url)
         except SystemExit:
-            if not list_url:
-                raise
-            print("Feed prodotti diretto non scaricabile.")
-        else:
-            with stream:
-                yield from csv_rows(stream)
-    elif not list_url:
-        raise SystemExit("Configura AWIN_FEED_LIST_URL o AWIN_FEED_URL.")
+            print(f"{name}: download del feed prodotti non riuscito.")
+            continue
+        with stream:
+            yield from csv_rows(stream)
+    if not list_url and not seen_urls:
+        raise SystemExit("Configura AWIN_FEED_LIST_URL, AWIN_FEED_URL o AWIN_FEED_URL2.")
 
 
 def first_price(row: dict[str, str], *fields: str) -> float | None:
