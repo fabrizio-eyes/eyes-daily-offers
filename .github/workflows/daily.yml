@@ -22,6 +22,7 @@ jobs:
       - name: Prepara le offerte verificate
         env:
           AWIN_FEED_URL: ${{ secrets.AWIN_FEED_URL }}
+          AWIN_FEED_LIST_URL: ${{ secrets.AWIN_FEED_LIST_URL }}
         run: python prepare_offers.py
       - uses: actions/upload-pages-artifact@v3
         with:
